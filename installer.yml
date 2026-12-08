@@ -7,6 +7,7 @@
 # Значения ${ctx.имя} доступны скрипту как переменные CTX_имя.
 env:
   install_dir: /opt/vpn-ns
+  KEEP_ENVS: XDG_RUNTIME_DIR WAYLAND_DISPLAY DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP
 install:
   on_failure: rollback
   rollback_finalizers:
@@ -16,6 +17,11 @@ install:
       privilege: root
       mutates_system: true
   steps:
+    - name: read user
+      type: run
+      argv: [whoami]
+      handle_stdout:
+        write_to_ctx: user
     - name: Check that the module matches the running kernel
       type: run
       bash: |
@@ -287,15 +293,16 @@ install:
       type: file
       source: src/launcher.sh
       verify_bash: true
+      substitute_vars: true
       path: '${install_dir}/launcher.sh'
       privilege: root
       mode: '755'
-      #todo: install sudoers
     - name: sudoers
       type: file
       source: src/sudoers
       path: /etc/sudoers.d/vpn-ns-launcher
       privilege: root
+      substitute_vars: true
 
 uninstall:
   on_failure: continue_if_mutated

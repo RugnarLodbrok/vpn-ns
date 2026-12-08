@@ -1,2 +1,2 @@
-Defaults!/opt/vpn-ns/launcher.sh env_keep += "${KEEP_ENVS}"
-rugnar ALL=(root) NOPASSWD: NOSETENV: /opt/vpn-ns/launcher.sh
+Defaults!${install_dir}/launcher.sh env_keep += "${KEEP_ENVS}"
+${ctx.user} ALL=(root) NOPASSWD: NOSETENV: ${install_dir}/launcher.sh

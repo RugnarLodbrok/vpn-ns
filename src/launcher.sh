@@ -15,7 +15,7 @@ if (( EUID != 0 )) || [[ ! ${SUDO_UID:-} =~ ^[1-9][0-9]*$ || ! ${SUDO_GID:-} =~ 
 fi
 
 session_env=()
-for name in XDG_RUNTIME_DIR WAYLAND_DISPLAY DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP; do
+for name in ${KEEP_ENVS}; do
     if [[ -v "$name" ]]; then
         session_env+=("$name=${!name}")
     fi
