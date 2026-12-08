@@ -57,6 +57,7 @@ install:
       path: '${install_dir}/kernel-release'
       mode: '0644'
       privilege: root
+      substitute_vars: true
       content: |
         ${ctx.kernel_release}
 
@@ -137,6 +138,7 @@ install:
       mode: '0755'
       privilege: root
       verify_bash: true
+      substitute_vars: true
       content: |
         #!/bin/bash
         set -euo pipefail
@@ -243,6 +245,7 @@ install:
       path: /etc/systemd/system/vpn-ns.service
       mode: '0644'
       privilege: root
+      substitute_vars: true
       content: |
         [Unit]
         Description=AmneziaWG VPN network namespace
@@ -280,12 +283,30 @@ install:
         name: Disable and stop the vpn-ns service
         type: run
         argv: [systemctl, disable, --now, vpn-ns.service]
+    - name: install launcher
+      type: file
+      source: src/launcher.sh
+      verify_bash: true
+      path: '${install_dir}/launcher.sh'
+      privilege: root
+      mode: '755'
+      #todo: install sudoers
+    - name: sudoers
+      type: file
+      source: src/sudoers
+      path: /etc/sudoers.d/vpn-ns-launcher
+      privilege: root
 
 uninstall:
   on_failure: continue_if_mutated
   steps:
     - name: Authenticate with sudo
       type: authenticate
+
+    - name: sudoers
+      type: remove_file
+      privilege: root
+      path: /etc/sudoers.d/vpn-ns-launcher
 
     - name: Disable and stop the vpn-ns service
       type: run
@@ -311,6 +332,11 @@ uninstall:
     - name: Remove the AmneziaWG profile link
       type: remove_file
       path: '${install_dir}/client.conf'
+      privilege: root
+
+    - name: Remove launcher
+      type: remove_file
+      path: '${install_dir}/launcher.sh'
       privilege: root
 
     - name: Remove the namespace DNS configuration
