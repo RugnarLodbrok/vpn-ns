@@ -1,0 +1,12 @@
+[Unit]
+Description=AmneziaWG VPN network namespace
+RequiresMountsFor="${install_dir}"
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart="${install_dir}/setup.sh" start
+ExecStop="${install_dir}/setup.sh" stop
+
+[Install]
+WantedBy=multi-user.target
