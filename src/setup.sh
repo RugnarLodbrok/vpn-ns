@@ -29,12 +29,12 @@ remove_namespace() {
   ip netns delete "$namespace"
 }
 
-read_ipv4_address() {
+read_interface_settings() {
   awk '
     {
       sub(/#.*/, "")
-      gsub(/[[:space:]]/, "")
       line = tolower($0)
+      gsub(/[[:space:]]/, "", line)
     }
     line ~ /^\[/ { is_interface = (line == "[interface]") }
     is_interface && line ~ /^address=/ {
@@ -46,23 +46,36 @@ read_ipv4_address() {
         }
       }
     }
+    is_interface && line ~ /^mtu=/ {
+      mtu = $0
+      sub(/^[^=]*=[[:space:]]*/, "", mtu)
+      sub(/[[:space:]]*$/, "", mtu)
+      mtu_fields++
+    }
     END {
-      if (matches != 1) exit 1
-      print ipv4
+      if (matches != 1) {
+        print "Expected one IPv4 address with a prefix in [Interface] Address." > "/dev/stderr"
+        exit 1
+      }
+      if (mtu_fields && (mtu_fields != 1 || mtu !~ /^[0-9]+$/ || mtu + 0 < 1)) {
+        print "Expected one positive integer in [Interface] MTU." > "/dev/stderr"
+        exit 1
+      }
+      print ipv4, mtu
     }
   ' "$1"
 }
 
 start_namespace() {
-  local ipv4
+  local settings ipv4 mtu
   if [[ ! -f $profile || ! -r $profile ]]; then
     printf 'The original AmneziaWG profile is unavailable.\n' >&2
     return 1
   fi
-  if ! ipv4=$(read_ipv4_address "$profile"); then
-    printf 'Expected one IPv4 address with a prefix in [Interface] Address.\n' >&2
+  if ! settings=$(read_interface_settings "$profile"); then
     return 1
   fi
+  read -r ipv4 mtu <<< "$settings"
   load_module
 
   ip netns add "$namespace"
@@ -76,7 +89,7 @@ start_namespace() {
   fi
 
   # Endpoint hostnames are not supported; use a numeric IPv4 address.
-  if ! grep -viE '^[[:space:]]*(Address|DNS)[[:space:]]*=' -- "$profile" |
+  if ! grep -viE '^[[:space:]]*(Address|DNS|MTU)[[:space:]]*=' -- "$profile" |
     ip netns exec "$namespace" "$wg" setconf "$interface" /dev/stdin 2>/dev/null; then
     printf 'Could not apply the AmneziaWG profile.\n' >&2
     return 1
@@ -87,6 +100,9 @@ start_namespace() {
     return 1
   fi
   ip -4 -n "$namespace" addr add "$ipv4" dev "$interface"
+  if [[ -n $mtu ]]; then
+    ip -n "$namespace" link set dev "$interface" mtu "$mtu"
+  fi
   ip -n "$namespace" link set dev "$interface" up
   ip -4 -n "$namespace" route add default dev "$interface"
   trap - EXIT
