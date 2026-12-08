@@ -1,0 +1,353 @@
+# Черновик формата по ../network-namespaces/docs/3_automated_setup_with_systemd.md.
+# Относительные source и рабочий каталог команд привязаны к installer.yml.
+# Для этого примера предполагается, что он лежит в корне network-namespaces.
+# file создаёт новый файл из content или source и останавливается, если путь занят.
+# ${имя} в полях шага, включая аргументы argv, подставляет значение одного входа.
+# bash получает текст скрипта как есть и читает входы из окружения.
+# Значения ${ctx.имя} доступны скрипту как переменные CTX_имя.
+env:
+  install_dir: /opt/vpn-ns
+install:
+  on_failure: rollback
+  rollback_finalizers:
+    - name: Reload systemd after rollback
+      type: run
+      argv: [systemctl, daemon-reload]
+      privilege: root
+      mutates_system: true
+  steps:
+    - name: Check that the module matches the running kernel
+      type: run
+      bash: |
+        kernel_release=$(uname -r) || exit 1
+        vermagic=$(modinfo -F vermagic amneziawg-linux-kernel-module/src/amneziawg.ko) || exit 1
+        read -r module_release _ <<< "$vermagic"
+        if [[ $module_release != "$kernel_release" ]]; then
+          printf 'Module built for %s, running kernel is %s\n' "$module_release" "$kernel_release" >&2
+          exit 1
+        fi
+        printf '%s\n' "$kernel_release"
+      handle_stdout:
+        select: first_token
+        write_to_ctx: kernel_release
+
+    - name: check ns name
+      message_on_fail: "Namespace vpn-ns already exists"
+      type: run
+      bash: |
+        set -o pipefail
+        ip netns list | awk '$1 == "vpn-ns" { print $1 }'
+      handle_stdout:
+        compare_to_value: ''
+
+    - name: Check that the AmneziaWG profile is readable
+      type: run
+      bash: |
+        profile=$NS_VPN_AMNESIA_WG_SECRET
+        if [[ $profile != /* || ! -f $profile || ! -r $profile ]]; then
+          printf 'NS_VPN_AMNESIA_WG_SECRET must point to a readable file by absolute path.\n' >&2
+          exit 1
+        fi
+
+    - name: Authenticate with sudo
+      type: authenticate  # sudo -v
+
+    - name: Record the installed kernel release
+      type: file
+      path: '${install_dir}/kernel-release'
+      mode: '0644'
+      privilege: root
+      content: |
+        ${ctx.kernel_release}
+
+    - name: Link the AmneziaWG client profile
+      type: run
+      argv: [ln, -sT, --, '${NS_VPN_AMNESIA_WG_SECRET}', '${install_dir}/client.conf']
+      privilege: root
+      mutates_system: true
+      undo:
+        name: Remove the AmneziaWG profile link
+        type: run
+        argv: [rm, --, '${install_dir}/client.conf']
+
+
+    - name: Install the AmneziaWG kernel module
+      type: file
+      source: amneziawg-linux-kernel-module/src/amneziawg.ko
+      path: '${install_dir}/modules/${ctx.kernel_release}/amneziawg.ko'
+      mode: '0644'
+      privilege: root
+
+    - name: Install the AmneziaWG command-line tool
+      type: file
+      source: amneziawg-tools/src/wg
+      path: '${install_dir}/wg'
+      mode: '0755'
+      privilege: root
+
+    - name: Create the namespace configuration directory
+      type: mkdir
+      path: /etc/netns/vpn-ns
+      mode: '0755'
+      privilege: root
+
+    # TODO: Check that the DNS servers are reachable through the tunnel.
+    # TODO: Move resolv.conf updates to setup so they run on every start.
+    - name: Write DNS servers
+      type: run
+      bash: |
+        profile="${install_dir:?}/client.conf"
+        dns=$(grep -im1 -E '^[[:space:]]*DNS[[:space:]]*=' -- "$profile")
+        dns=${dns#*=}
+        dns=${dns%%#*}
+        IFS=$' \t\r' read -r -a addresses <<< "${dns//,/ }"
+        if (( ${#addresses[@]} == 0 )); then
+          printf 'The AmneziaWG profile must specify DNS servers.\n' >&2
+          exit 1
+        fi
+        set -o noclobber
+        umask 022
+        printf 'nameserver %s\n' "${addresses[@]}" > /etc/netns/vpn-ns/resolv.conf
+      privilege: root
+      mutates_system: true
+      undo:
+        name: Remove the namespace DNS configuration
+        type: run
+        argv: [rm, /etc/netns/vpn-ns/resolv.conf]
+
+    - name: Write namespace nsswitch.conf
+      type: run
+      bash: |
+        set -o noclobber
+        umask 022
+        nsswitch=$(sed -E 's/^hosts:.*/hosts: files dns/' /etc/nsswitch.conf) || exit 1
+        printf '%s\n' "$nsswitch" > /etc/netns/vpn-ns/nsswitch.conf
+      privilege: root
+      mutates_system: true
+      undo:
+        name: Remove the namespace nsswitch configuration
+        type: run
+        argv: [rm, /etc/netns/vpn-ns/nsswitch.conf]
+
+
+
+    - name: Install the namespace setup script
+      type: file
+      path: '${install_dir}/setup'
+      mode: '0755'
+      privilege: root
+      verify_bash: true
+      content: |
+        #!/bin/bash
+        set -euo pipefail
+
+        readonly namespace=vpn-ns
+        readonly interface=awg0
+        readonly install_dir='${install_dir}'
+        readonly wg="$install_dir/wg"
+        readonly profile="$install_dir/client.conf"
+        readonly module_dir="$install_dir/modules"
+
+        load_module() {
+          local module_file="$module_dir/$(uname -r)/amneziawg.ko"
+
+          if [[ -d /sys/module/amneziawg ]]; then
+            return
+          fi
+          if [[ ! -r $module_file ]]; then
+            printf 'Missing module for the running kernel: %s\n' "$module_file" >&2
+            return 1
+          fi
+          modprobe -a udp_tunnel ip6_udp_tunnel libcurve25519
+          insmod "$module_file"
+        }
+
+        remove_namespace() {
+          if ip -n "$namespace" link show dev "$interface" >/dev/null 2>&1; then
+            ip -n "$namespace" link delete dev "$interface"
+          fi
+          ip netns delete "$namespace"
+        }
+
+        read_ipv4_address() {
+          awk '
+            {
+              sub(/#.*/, "")
+              gsub(/[[:space:]]/, "")
+              line = tolower($0)
+            }
+            line ~ /^\[/ { is_interface = (line == "[interface]") }
+            is_interface && line ~ /^address=/ {
+              count = split(substr(line, length("address=") + 1), addresses, ",")
+              for (i = 1; i <= count; i++) {
+                if (addresses[i] ~ /^[0-9]+(\.[0-9]+){3}\/[0-9]+$/) {
+                  ipv4 = addresses[i]
+                  matches++
+                }
+              }
+            }
+            END {
+              if (matches != 1) exit 1
+              print ipv4
+            }
+          ' "$1"
+        }
+
+        start_namespace() {
+          local ipv4
+          if [[ ! -f $profile || ! -r $profile ]]; then
+            printf 'The original AmneziaWG profile is unavailable.\n' >&2
+            return 1
+          fi
+          if ! ipv4=$(read_ipv4_address "$profile"); then
+            printf 'Expected one IPv4 address with a prefix in [Interface] Address.\n' >&2
+            return 1
+          fi
+          load_module
+
+          ip netns add "$namespace"
+          trap 'remove_namespace' EXIT
+          ip -n "$namespace" link set lo up
+
+          ip link add dev "$interface" type amneziawg
+          if ! ip link set dev "$interface" netns "$namespace"; then
+            ip link delete dev "$interface"
+            return 1
+          fi
+
+          # Endpoint hostnames are not supported; use a numeric IPv4 address.
+          if ! grep -viE '^[[:space:]]*(Address|DNS)[[:space:]]*=' -- "$profile" |
+            ip netns exec "$namespace" "$wg" setconf "$interface" /dev/stdin 2>/dev/null; then
+            printf 'Could not apply the AmneziaWG profile.\n' >&2
+            return 1
+          fi
+          if ! ip netns exec "$namespace" "$wg" show "$interface" allowed-ips |
+            awk '{ for (i = 2; i <= NF; i++) if ($i == "0.0.0.0/0") found = 1 } END { exit !found }'; then
+            printf 'AmneziaWG AllowedIPs must include 0.0.0.0/0.\n' >&2
+            return 1
+          fi
+          ip -4 -n "$namespace" addr add "$ipv4" dev "$interface"
+          ip -n "$namespace" link set dev "$interface" up
+          ip -4 -n "$namespace" route add default dev "$interface"
+          trap - EXIT
+        }
+
+        case "${1:-}" in
+          start) start_namespace ;;
+          stop) remove_namespace ;;
+          *) printf 'Usage: %s {start|stop}\n' "${0##*/}" >&2; exit 2 ;;
+        esac
+
+    - name: Install the vpn-ns systemd unit
+      type: file
+      path: /etc/systemd/system/vpn-ns.service
+      mode: '0644'
+      privilege: root
+      content: |
+        [Unit]
+        Description=AmneziaWG VPN network namespace
+        RequiresMountsFor="${install_dir}"
+
+        [Service]
+        Type=oneshot
+        RemainAfterExit=yes
+        ExecStart="${install_dir}/setup" start
+        ExecStop="${install_dir}/setup" stop
+
+        [Install]
+        WantedBy=multi-user.target
+
+    - name: Verify the vpn-ns systemd unit
+      type: run
+      argv: [systemd-analyze, verify, /etc/systemd/system/vpn-ns.service]
+      privilege: root
+      requires_prior_mutation: true
+
+    - name: Reload systemd
+      type: run
+      argv: [systemctl, daemon-reload]
+      privilege: root
+      mutates_system: true
+
+    # TODO: Add checks that the service and tunnel work after startup.
+    - name: Enable and start the vpn-ns service
+      type: run
+      argv: [systemctl, enable, --now, vpn-ns.service]
+      privilege: root
+      mutates_system: true
+      undo_on_failure: true
+      undo:  # undo наследует флаг привилегий от шага
+        name: Disable and stop the vpn-ns service
+        type: run
+        argv: [systemctl, disable, --now, vpn-ns.service]
+
+uninstall:
+  on_failure: continue_if_mutated
+  steps:
+    - name: Authenticate with sudo
+      type: authenticate
+
+    - name: Disable and stop the vpn-ns service
+      type: run
+      argv: [systemctl, disable, --now, vpn-ns.service]
+      privilege: root
+      mutates_system: true
+
+    - name: Remove the vpn-ns systemd unit
+      type: remove_file
+      path: /etc/systemd/system/vpn-ns.service
+      privilege: root
+
+    - name: Remove the namespace setup script
+      type: remove_file
+      path: '${install_dir}/setup'
+      privilege: root
+
+    - name: Remove the AmneziaWG command-line tool
+      type: remove_file
+      path: '${install_dir}/wg'
+      privilege: root
+
+    - name: Remove the AmneziaWG profile link
+      type: remove_file
+      path: '${install_dir}/client.conf'
+      privilege: root
+
+    - name: Remove the namespace DNS configuration
+      type: remove_file
+      path: /etc/netns/vpn-ns/resolv.conf
+      privilege: root
+
+    - name: Remove the namespace nsswitch configuration
+      type: remove_file
+      path: /etc/netns/vpn-ns/nsswitch.conf
+      privilege: root
+
+    - name: Remove the namespace configuration directory
+      type: rmdir
+      path: /etc/netns/vpn-ns
+      privilege: root
+
+    - name: Remove the installed kernel module
+      type: run
+      bash: |
+        release_file="${install_dir:?}/kernel-release"
+        if [[ ! -e $release_file && ! -L $release_file ]]; then
+          exit 0
+        fi
+        kernel_release=$(< "$release_file") || exit 1
+        if [[ -z $kernel_release || $kernel_release == . || $kernel_release == .. ||
+              $kernel_release == */* || $kernel_release == *$'\n'* ]]; then
+          printf 'Invalid kernel release in %s.\n' "$release_file" >&2
+          exit 1
+        fi
+        rm -f -- "$install_dir/modules/$kernel_release/amneziawg.ko" &&
+          rm -f -- "$release_file"
+      privilege: root
+      mutates_system: true
+
+    - name: Reload systemd
+      type: run
+      argv: [systemctl, daemon-reload]
+      privilege: root
+      mutates_system: true
