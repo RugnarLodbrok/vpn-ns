@@ -14,7 +14,7 @@ install:
     - name: Reload systemd after rollback
       type: run
       argv: [systemctl, daemon-reload]
-      privilege: root
+      root: true
       mutates_system: true
   steps:
     - name: read user
@@ -62,7 +62,7 @@ install:
       type: file
       path: '${install_dir}/kernel-release'
       mode: '0644'
-      privilege: root
+      root: true
       substitute_vars: true
       content: |
         ${ctx.kernel_release}
@@ -70,7 +70,7 @@ install:
     - name: Link the AmneziaWG client profile
       type: run
       argv: [ln, -sT, --, '${NS_VPN_AMNESIA_WG_SECRET}', '${install_dir}/client.conf']
-      privilege: root
+      root: true
       mutates_system: true
       undo:
         name: Remove the AmneziaWG profile link
@@ -83,20 +83,20 @@ install:
       source: amneziawg-linux-kernel-module/src/amneziawg.ko
       path: '${install_dir}/modules/${ctx.kernel_release}/amneziawg.ko'
       mode: '0644'
-      privilege: root
+      root: true
 
     - name: Install the AmneziaWG command-line tool
       type: file
       source: amneziawg-tools/src/wg
       path: '${install_dir}/wg'
       mode: '0755'
-      privilege: root
+      root: true
 
     - name: Create the namespace configuration directory
       type: mkdir
       path: /etc/netns/vpn-ns
       mode: '0755'
-      privilege: root
+      root: true
 
     # TODO: Check that the DNS servers are reachable through the tunnel.
     # TODO: Move resolv.conf updates to setup so they run on every start.
@@ -115,7 +115,7 @@ install:
         set -o noclobber
         umask 022
         printf 'nameserver %s\n' "${addresses[@]}" > /etc/netns/vpn-ns/resolv.conf
-      privilege: root
+      root: true
       mutates_system: true
       undo:
         name: Remove the namespace DNS configuration
@@ -129,7 +129,7 @@ install:
         umask 022
         nsswitch=$(sed -E 's/^hosts:.*/hosts: files dns/' /etc/nsswitch.conf) || exit 1
         printf '%s\n' "$nsswitch" > /etc/netns/vpn-ns/nsswitch.conf
-      privilege: root
+      root: true
       mutates_system: true
       undo:
         name: Remove the namespace nsswitch configuration
@@ -142,7 +142,7 @@ install:
       type: file
       path: '${install_dir}/setup.sh'
       mode: '0755'
-      privilege: root
+      root: true
       verify_bash: true
       substitute_vars: true
       source: src/setup.sh
@@ -151,27 +151,27 @@ install:
       type: file
       path: /etc/systemd/system/vpn-ns.service
       mode: '0644'
-      privilege: root
+      root: true
       substitute_vars: true
       source: src/vpn-ns.service
 
     - name: Verify the vpn-ns systemd unit
       type: run
       argv: [systemd-analyze, verify, /etc/systemd/system/vpn-ns.service]
-      privilege: root
+      root: true
       requires_prior_mutation: true
 
     - name: Reload systemd
       type: run
       argv: [systemctl, daemon-reload]
-      privilege: root
+      root: true
       mutates_system: true
 
     # TODO: Add checks that the service and tunnel work after startup.
     - name: Enable and start the vpn-ns service
       type: run
       argv: [systemctl, enable, --now, vpn-ns.service]
-      privilege: root
+      root: true
       mutates_system: true
       undo_on_failure: true
       undo:  # undo наследует флаг привилегий от шага
@@ -184,13 +184,13 @@ install:
       verify_bash: true
       substitute_vars: true
       path: '${install_dir}/launcher.sh'
-      privilege: root
+      root: true
       mode: '755'
     - name: sudoers
       type: file
       source: src/sudoers
       path: /etc/sudoers.d/vpn-ns-launcher
-      privilege: root
+      root: true
       substitute_vars: true
 
 uninstall:
@@ -201,54 +201,54 @@ uninstall:
 
     - name: sudoers
       type: remove_file
-      privilege: root
+      root: true
       path: /etc/sudoers.d/vpn-ns-launcher
 
     - name: Disable and stop the vpn-ns service
       type: run
       argv: [systemctl, disable, --now, vpn-ns.service]
-      privilege: root
+      root: true
       mutates_system: true
 
     - name: Remove the vpn-ns systemd unit
       type: remove_file
       path: /etc/systemd/system/vpn-ns.service
-      privilege: root
+      root: true
 
     - name: Remove the namespace setup script
       type: remove_file
       path: '${install_dir}/setup.sh'
-      privilege: root
+      root: true
 
     - name: Remove the AmneziaWG command-line tool
       type: remove_file
       path: '${install_dir}/wg'
-      privilege: root
+      root: true
 
     - name: Remove the AmneziaWG profile link
       type: remove_file
       path: '${install_dir}/client.conf'
-      privilege: root
+      root: true
 
     - name: Remove launcher
       type: remove_file
       path: '${install_dir}/launcher.sh'
-      privilege: root
+      root: true
 
     - name: Remove the namespace DNS configuration
       type: remove_file
       path: /etc/netns/vpn-ns/resolv.conf
-      privilege: root
+      root: true
 
     - name: Remove the namespace nsswitch configuration
       type: remove_file
       path: /etc/netns/vpn-ns/nsswitch.conf
-      privilege: root
+      root: true
 
     - name: Remove the namespace configuration directory
       type: rmdir
       path: /etc/netns/vpn-ns
-      privilege: root
+      root: true
 
     - name: Remove the installed kernel module
       type: run
@@ -265,11 +265,11 @@ uninstall:
         fi
         rm -f -- "$install_dir/modules/$kernel_release/amneziawg.ko" &&
           rm -f -- "$release_file"
-      privilege: root
+      root: true
       mutates_system: true
 
     - name: Reload systemd
       type: run
       argv: [systemctl, daemon-reload]
-      privilege: root
+      root: true
       mutates_system: true
