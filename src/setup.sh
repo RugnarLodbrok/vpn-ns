@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-readonly namespace=vpn-ns
+readonly namespace='${namespace}'
 readonly interface=awg0
 readonly install_dir='${install_dir}'
 readonly wg="$install_dir/wg"

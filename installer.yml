@@ -7,6 +7,8 @@
 # Значения ${ctx.имя} доступны скрипту как переменные CTX_имя.
 env:
   install_dir: /opt/vpn-ns
+  namespace: vpn-ns
+  selinux_module_pattern: 'modules/[^/]+/amneziawg[.]ko'
   KEEP_ENVS: XDG_RUNTIME_DIR WAYLAND_DISPLAY DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP
 install:
   on_failure: rollback
@@ -38,11 +40,11 @@ install:
         write_to_ctx: kernel_release
 
     - name: check ns name
-      message_on_fail: "Namespace vpn-ns already exists"
+      message_on_fail: 'Namespace ${namespace} already exists'
       type: run
       bash: |
         set -o pipefail
-        ip netns list | awk '$1 == "vpn-ns" { print $1 }'
+        ip netns list | awk '$1 == ENVIRON["namespace"] { print $1 }'
       handle_stdout:
         compare_to_value: ''
 
@@ -85,6 +87,63 @@ install:
       mode: '0644'
       root: true
 
+    - name: Register the SELinux file context for the AmneziaWG kernel module
+      type: run
+      bash: |
+        set -eu
+        if ! command -v selinuxenabled >/dev/null || ! selinuxenabled; then
+          exit 0
+        fi
+
+        module_file="$install_dir/modules/$CTX_kernel_release/amneziawg.ko"
+        context=$(matchpathcon -n "$module_file")
+        if [[ $context == *:modules_object_t:* ]]; then
+          exit 0
+        fi
+
+        pattern="$install_dir/$selinux_module_pattern"
+        local_contexts=$(LC_ALL=C semanage fcontext -l -C)
+        if awk -v pattern="$pattern" '$1 == pattern { found = 1 } END { exit !found }' <<< "$local_contexts"; then
+          printf 'An SELinux file context rule already exists for %s.\n' "$pattern" >&2
+          exit 1
+        fi
+
+        rule_file="$install_dir/selinux-module-context"
+        set -o noclobber
+        printf '%s\n' "$pattern" > "$rule_file"
+        if ! semanage fcontext -a -f f -t modules_object_t -- "$pattern"; then
+          rm -f -- "$rule_file"
+          exit 1
+        fi
+      root: true
+      mutates_system: true
+      undo:
+        name: Remove the SELinux file context rule for the AmneziaWG kernel module
+        type: run
+        bash: &remove_selinux_module_context |
+          set -eu
+          rule_file="$install_dir/selinux-module-context"
+          if [[ ! -e $rule_file ]]; then
+            exit 0
+          fi
+
+          pattern=$(< "$rule_file")
+          local_contexts=$(LC_ALL=C semanage fcontext -l -C)
+          if awk -v pattern="$pattern" '$1 == pattern && $2 == "regular" { found = 1 } END { exit !found }' <<< "$local_contexts"; then
+            semanage fcontext -d -f f -- "$pattern"
+          fi
+          rm -- "$rule_file"
+
+    - name: Apply the SELinux file context to the AmneziaWG kernel module
+      type: run
+      bash: |
+        if ! command -v selinuxenabled >/dev/null || ! selinuxenabled; then
+          exit 0
+        fi
+        restorecon -v -- "$install_dir/modules/$CTX_kernel_release/amneziawg.ko"
+      root: true
+      mutates_system: true
+
     - name: Install the AmneziaWG command-line tool
       type: file
       source: amneziawg-tools/src/wg
@@ -94,7 +153,7 @@ install:
 
     - name: Create the namespace configuration directory
       type: mkdir
-      path: /etc/netns/vpn-ns
+      path: '/etc/netns/${namespace}'
       mode: '0755'
       root: true
 
@@ -114,13 +173,13 @@ install:
         fi
         set -o noclobber
         umask 022
-        printf 'nameserver %s\n' "${addresses[@]}" > /etc/netns/vpn-ns/resolv.conf
+        printf 'nameserver %s\n' "${addresses[@]}" > "/etc/netns/$namespace/resolv.conf"
       root: true
       mutates_system: true
       undo:
         name: Remove the namespace DNS configuration
         type: run
-        argv: [rm, /etc/netns/vpn-ns/resolv.conf]
+        argv: [rm, '/etc/netns/${namespace}/resolv.conf']
 
     - name: Write namespace nsswitch.conf
       type: run
@@ -128,13 +187,13 @@ install:
         set -o noclobber
         umask 022
         nsswitch=$(sed -E 's/^hosts:.*/hosts: files dns/' /etc/nsswitch.conf) || exit 1
-        printf '%s\n' "$nsswitch" > /etc/netns/vpn-ns/nsswitch.conf
+        printf '%s\n' "$nsswitch" > "/etc/netns/$namespace/nsswitch.conf"
       root: true
       mutates_system: true
       undo:
         name: Remove the namespace nsswitch configuration
         type: run
-        argv: [rm, /etc/netns/vpn-ns/nsswitch.conf]
+        argv: [rm, '/etc/netns/${namespace}/nsswitch.conf']
 
 
 
@@ -237,17 +296,17 @@ uninstall:
 
     - name: Remove the namespace DNS configuration
       type: remove_file
-      path: /etc/netns/vpn-ns/resolv.conf
+      path: '/etc/netns/${namespace}/resolv.conf'
       root: true
 
     - name: Remove the namespace nsswitch configuration
       type: remove_file
-      path: /etc/netns/vpn-ns/nsswitch.conf
+      path: '/etc/netns/${namespace}/nsswitch.conf'
       root: true
 
     - name: Remove the namespace configuration directory
       type: rmdir
-      path: /etc/netns/vpn-ns
+      path: '/etc/netns/${namespace}'
       root: true
 
     - name: Remove the installed kernel module
@@ -265,6 +324,12 @@ uninstall:
         fi
         rm -f -- "$install_dir/modules/$kernel_release/amneziawg.ko" &&
           rm -f -- "$release_file"
+      root: true
+      mutates_system: true
+
+    - name: Remove the SELinux file context rule for the AmneziaWG kernel module
+      type: run
+      bash: *remove_selinux_module_context
       root: true
       mutates_system: true
 

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 export PATH=/usr/sbin:/usr/bin
-readonly namespace=vpn-ns
+readonly namespace='${namespace}'
 
 if (( $# == 0 )) || [[ $1 != /* ]]; then
     printf 'Usage: %s /absolute/path/to/application [arguments...]\n' "${0##*/}" >&2
