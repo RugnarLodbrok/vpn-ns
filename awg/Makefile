@@ -45,4 +45,4 @@ healthcheck:
 	VPN_BACKEND=awg VPN_INTERFACE=awg0 python3 ../tests/healthchecks.py -v
 
 probe:
-	VPN_INTERFACE=awg0 python3 ../tests/probe.py -v
+	sudo /opt/vpn-ns/awg/launcher.sh /usr/bin/env VPN_INTERFACE=awg0 "$$(command -v python3)" ../tests/probe.py -v

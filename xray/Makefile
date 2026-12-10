@@ -43,4 +43,4 @@ healthcheck:
 	VPN_BACKEND=xray VPN_INTERFACE=xray0 python3 ../tests/healthchecks.py -v
 
 probe:
-	VPN_INTERFACE=xray0 python3 ../tests/probe.py -v
+	sudo /opt/vpn-ns/xray/launcher.sh /usr/bin/env VPN_INTERFACE=xray0 "$$(command -v python3)" ../tests/probe.py -v
