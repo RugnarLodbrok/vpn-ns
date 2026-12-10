@@ -1,0 +1,143 @@
+diff --git a/proxy/tun/tun_linux.go b/proxy/tun/tun_linux.go
+index 970cb4c..7fcf336 100644
+--- a/proxy/tun/tun_linux.go
++++ b/proxy/tun/tun_linux.go
+@@ -21,9 +21,10 @@ import (
+ // then create a network interface, whose packets are read and written through its file descriptor
+ type LinuxTun struct {
+ 	*fdTun
+-	tunLink netlink.Link
+-	options *Config
+-	ownsTun bool
++	tunLink      netlink.Link
++	externalName string
++	options      *Config
++	ownsTun      bool
+ 
+ 	interfaceAddresses []netlink.Addr
+ 	systemRoutes       []netlink.Route
+@@ -199,11 +200,27 @@ var _ Tun = (*LinuxTun)(nil)
+ 
+ // NewTun builds new tun interface handler (linux specific)
+ func NewTun(options *Config) (Tun, error) {
+-	tunFd, vnet, tunLink, fdProvided, err := openFromEnv(options.Name)
++	externalNetNS := platform.NewEnvFlag("xray.tun.fd.external.netns").GetValueAsInt(0) == 1
++	tunFd, vnet, name, fdProvided, err := openFromEnv(options.Name)
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if externalNetNS {
++		if !fdProvided {
++			return nil, errors.New("XRAY_TUN_FD_EXTERNAL_NETNS requires XRAY_TUN_FD")
++		}
++		if len(options.AutoSystemRoutingTable) > 0 || options.AutoOutboundsInterface != "" || options.AutoSystemDnsToGateway {
++			return nil, errors.New("TUN in another namespace requires external routing and DNS configuration")
++		}
++		// The caller configured the link in its own namespace. A host link with
++		// the same name is unrelated to the interface attached to this FD.
++		return &LinuxTun{fdTun: newFdTun(tunFd, vnet), externalName: name, options: options}, nil
++	}
+ 	if fdProvided {
++		tunLink, err := netlink.LinkByName(name)
++		if err != nil {
++			return nil, err
++		}
+ 		return &LinuxTun{
+ 			fdTun:   newFdTun(tunFd, vnet),
+ 			tunLink: tunLink,
+@@ -227,7 +244,7 @@ func NewTun(options *Config) (Tun, error) {
+ 		return nil, err
+ 	}
+ 
+-	tunLink, err = setup(options.Name, int(options.MTU))
++	tunLink, err := setup(options.Name, int(options.MTU))
+ 	if err != nil {
+ 		_ = unix.Close(tunFd)
+ 		return nil, err
+@@ -244,57 +261,52 @@ func NewTun(options *Config) (Tun, error) {
+ }
+ 
+ // openFromEnv takes the tun that was given to the process, with the size of the virtio_net_hdr of its packets
+-func openFromEnv(expectedName string) (int, int, netlink.Link, bool, error) {
++func openFromEnv(expectedName string) (int, int, string, bool, error) {
+ 	fdStr := platform.NewEnvFlag(platform.TunFdKey).GetValue(func() string { return "" })
+ 	if fdStr == "" {
+-		return -1, 0, nil, false, nil
++		return -1, 0, "", false, nil
+ 	}
+ 
+ 	fd, err := strconv.Atoi(fdStr)
+ 	if err != nil {
+-		return -1, 0, nil, true, errors.New("invalid ", platform.TunFdKey).Base(err)
++		return -1, 0, "", true, errors.New("invalid ", platform.TunFdKey).Base(err)
+ 	}
+ 	if fd < 3 {
+-		return -1, 0, nil, true, errors.New("invalid ", platform.TunFdKey, ": file descriptor must be >= 3")
++		return -1, 0, "", true, errors.New("invalid ", platform.TunFdKey, ": file descriptor must be >= 3")
+ 	}
+ 
+ 	ifr, err := unix.NewIfreq("")
+ 	if err != nil {
+-		return -1, 0, nil, true, err
++		return -1, 0, "", true, err
+ 	}
+ 	if err = unix.IoctlIfreq(fd, unix.TUNGETIFF, ifr); err != nil {
+-		return -1, 0, nil, true, err
++		return -1, 0, "", true, err
+ 	}
+ 
+ 	flags := ifr.Uint16()
+ 	if flags&unix.IFF_TUN == 0 {
+-		return -1, 0, nil, true, errors.New("invalid ", platform.TunFdKey, ": file descriptor is not a TUN device")
++		return -1, 0, "", true, errors.New("invalid ", platform.TunFdKey, ": file descriptor is not a TUN device")
+ 	}
+ 	if flags&unix.IFF_NO_PI == 0 {
+-		return -1, 0, nil, true, errors.New("invalid ", platform.TunFdKey, ": TUN device must use IFF_NO_PI")
++		return -1, 0, "", true, errors.New("invalid ", platform.TunFdKey, ": TUN device must use IFF_NO_PI")
+ 	}
+ 	vnet := 0
+ 	if flags&unix.IFF_VNET_HDR != 0 {
+ 		if vnet, err = unix.IoctlGetInt(fd, unix.TUNGETVNETHDRSZ); err != nil || vnet < vnetSize || vnet > packetRoom {
+-			return -1, 0, nil, true, errors.New("invalid ", platform.TunFdKey, ": virtio_net_hdr of ", vnet, " bytes").Base(err)
++			return -1, 0, "", true, errors.New("invalid ", platform.TunFdKey, ": virtio_net_hdr of ", vnet, " bytes").Base(err)
+ 		}
+ 	}
+ 
+ 	actualName := ifr.Name()
+ 	if expectedName != "" && actualName != expectedName {
+-		return -1, 0, nil, true, errors.New("invalid ", platform.TunFdKey, ": TUN device name ", actualName, " does not match configured name ", expectedName)
+-	}
+-
+-	tunLink, err := netlink.LinkByName(actualName)
+-	if err != nil {
+-		return -1, 0, nil, true, err
++		return -1, 0, "", true, errors.New("invalid ", platform.TunFdKey, ": TUN device name ", actualName, " does not match configured name ", expectedName)
+ 	}
+ 
+ 	if err = unix.SetNonblock(fd, true); err != nil {
+-		return -1, 0, nil, true, err
++		return -1, 0, "", true, err
+ 	}
+ 
+-	return fd, vnet, tunLink, true, nil
++	return fd, vnet, actualName, true, nil
+ }
+ 
+ // open the file that implements tun interface in the OS
+@@ -393,10 +405,16 @@ func (t *LinuxTun) Close() error {
+ }
+ 
+ func (t *LinuxTun) Name() (string, error) {
++	if t.tunLink == nil {
++		return t.externalName, nil
++	}
+ 	return t.tunLink.Attrs().Name, nil
+ }
+ 
+ func (t *LinuxTun) Index() (int, error) {
++	if t.tunLink == nil {
++		return 0, errors.New("TUN interface index is unavailable in this namespace")
++	}
+ 	return t.tunLink.Attrs().Index, nil
+ }
+ 
