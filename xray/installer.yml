@@ -29,20 +29,15 @@ install:
           exit 1
         fi
 
-    - name: Check the Xray binaries and client profile
+    - name: Check the Xray binaries and subscription settings
       type: run
       bash: |
-        set -euo pipefail
+        set -eu
         if [[ ! -x ../Xray-core/xray || ! -x tun-fd ]]; then
           printf 'Build Xray-core/xray and run make build in xray/ before installing.\n' >&2
           exit 1
         fi
-        if [[ ! ${NS_VPN_XRAY_SECRET:-} = /* || ! -r $NS_VPN_XRAY_SECRET || ! -f $NS_VPN_XRAY_SECRET ]]; then
-          printf 'NS_VPN_XRAY_SECRET must point to a readable JSON file by absolute path.\n' >&2
-          exit 1
-        fi
-        jq -es --arg interface "$tun_interface" --argjson mtu "$tun_mtu" \
-          -f src/client-config.jq "$NS_VPN_XRAY_SECRET" | ../Xray-core/xray run -test -c stdin:
+        bash src/setup.sh check-env .env
 
     - name: Authenticate with sudo
       type: authenticate
@@ -63,13 +58,20 @@ install:
       root: true
       substitute_vars: false
 
-    - name: Install the client profile
+    - name: Install the subscription settings
       type: file
-      source: '${NS_VPN_XRAY_SECRET}'
-      path: '${install_dir}/client.json'
+      source: .env
+      path: '${install_dir}/.env'
       mode: '0600'
       root: true
       substitute_vars: false
+
+    - name: Reserve the subscription cache path
+      type: file
+      path: '${install_dir}/client.json'
+      mode: '0600'
+      root: true
+      content: ''
 
     - name: Install the client config filter
       type: file
@@ -235,6 +237,11 @@ uninstall:
     - name: Remove the client profile
       type: remove_file
       path: '${install_dir}/client.json'
+      root: true
+
+    - name: Remove the subscription settings
+      type: remove_file
+      path: '${install_dir}/.env'
       root: true
 
     - name: Remove the TUN file descriptor helper

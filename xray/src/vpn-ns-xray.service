@@ -1,12 +1,14 @@
 [Unit]
 Description=Xray VPN client
 BindsTo=${namespace}-namespace.service
-After=${namespace}-namespace.service network.target
+Wants=network-online.target
+After=${namespace}-namespace.service network-online.target
 PartOf=${namespace}-namespace.service
 RequiresMountsFor="${install_dir}"
 
 [Service]
 Type=exec
+ExecStartPre="${install_dir}/setup.sh" refresh
 ExecStart="${install_dir}/setup.sh" run
 Restart=on-failure
 RestartSec=2s
