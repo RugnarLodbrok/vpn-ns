@@ -1,2 +1,2 @@
-- для приложений запущенных в vpn-ns интернет доступен только через впн
-- при отсутствии соединения интернет должен быть недоступен
+- Applications running in vpn-ns can access the internet only through the VPN.
+- When the VPN connection is down, internet access must be unavailable.
