@@ -5,7 +5,7 @@ import unittest
 from ipaddress import IPv4Address
 
 
-INTERFACE = 'awg0'
+INTERFACE = os.environ.get('VPN_INTERFACE', 'awg0')
 LOOPBACK = 'lo'
 IPV4_PROBE = '1.1.1.1'
 IPV6_PROBE = '2606:4700:4700::1111'

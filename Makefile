@@ -7,7 +7,7 @@ uninstall:
 	installer-framework uninstall
 
 healthcheck:
-	python3 tests/healthchecks.py -v
+	VPN_BACKEND=awg VPN_INTERFACE=awg0 python3 tests/healthchecks.py -v
 
 probe:
-	python3 tests/probe.py -v
+	VPN_INTERFACE=awg0 python3 tests/probe.py -v

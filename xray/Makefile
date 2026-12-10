@@ -1,4 +1,4 @@
-.PHONY: build install uninstall probe
+.PHONY: build install uninstall healthcheck probe
 
 build: tun-fd
 
@@ -10,6 +10,9 @@ install:
 
 uninstall:
 	installer-framework uninstall
+
+healthcheck:
+	VPN_BACKEND=xray VPN_INTERFACE=xray0 python3 ../tests/healthchecks.py -v
 
 probe:
 	VPN_INTERFACE=xray0 python3 ../tests/probe.py -v

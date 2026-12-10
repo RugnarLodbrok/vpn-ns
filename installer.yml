@@ -6,8 +6,9 @@
 # bash получает текст скрипта как есть и читает входы из окружения.
 # Значения ${ctx.имя} доступны скрипту как переменные CTX_имя.
 env:
-  install_dir: /opt/vpn-ns
-  namespace: vpn-ns
+  install_dir: /opt/vpn-ns/awg
+  namespace: vpn-ns-awg
+  systemd_unit: vpn-ns-awg
   selinux_module_pattern: 'modules/[^/]+/amneziawg[.]ko'
   KEEP_ENVS: XDG_RUNTIME_DIR WAYLAND_DISPLAY DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP
 install:
@@ -206,17 +207,17 @@ install:
       substitute_vars: true
       source: src/setup.sh
 
-    - name: Install the vpn-ns systemd unit
+    - name: Install the ${systemd_unit} systemd unit
       type: file
-      path: /etc/systemd/system/vpn-ns.service
+      path: /etc/systemd/system/${systemd_unit}.service
       mode: '0644'
       root: true
       substitute_vars: true
-      source: src/vpn-ns.service
+      source: src/${systemd_unit}.service
 
-    - name: Verify the vpn-ns systemd unit
+    - name: Verify the ${systemd_unit} systemd unit
       type: run
-      argv: [systemd-analyze, verify, /etc/systemd/system/vpn-ns.service]
+      argv: [systemd-analyze, verify, '/etc/systemd/system/${systemd_unit}.service']
       root: true
       requires_prior_mutation: true
 
@@ -227,9 +228,9 @@ install:
       mutates_system: true
 
     # TODO: Add checks that the service and tunnel work after startup.
-    - name: Enable and start the vpn-ns service
+    - name: Enable and start the ${systemd_unit} service
       type: run
-      argv: [systemctl, enable, --now, vpn-ns.service]
+      argv: [systemctl, enable, --now, '${systemd_unit}.service']
       root: true
       mutates_system: true
       undo_on_failure: true
@@ -248,7 +249,7 @@ install:
     - name: sudoers
       type: file
       source: src/sudoers
-      path: /etc/sudoers.d/vpn-ns-launcher
+      path: /etc/sudoers.d/${namespace}-launcher
       root: true
       substitute_vars: true
 
@@ -261,17 +262,17 @@ uninstall:
     - name: sudoers
       type: remove_file
       root: true
-      path: /etc/sudoers.d/vpn-ns-launcher
+      path: /etc/sudoers.d/${namespace}-launcher
 
-    - name: Disable and stop the vpn-ns service
+    - name: Disable and stop the ${systemd_unit} service
       type: run
-      argv: [systemctl, disable, --now, vpn-ns.service]
+      argv: [systemctl, disable, --now, '${systemd_unit}.service']
       root: true
       mutates_system: true
 
-    - name: Remove the vpn-ns systemd unit
+    - name: Remove the ${systemd_unit} systemd unit
       type: remove_file
-      path: /etc/systemd/system/vpn-ns.service
+      path: '/etc/systemd/system/${systemd_unit}.service'
       root: true
 
     - name: Remove the namespace setup script

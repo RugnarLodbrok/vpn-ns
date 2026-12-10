@@ -9,9 +9,10 @@ from pathlib import Path
 import probe
 
 
-NAMESPACE = 'vpn-ns'
+BACKEND = os.environ.get('VPN_BACKEND', 'awg')
+NAMESPACE = f'vpn-ns-{BACKEND}'
 MODULE = Path('/sys/module/amneziawg')
-INSTALL_DIR = Path('/opt/vpn-ns')
+INSTALL_DIR = Path('/opt/vpn-ns') / BACKEND
 BIN_DIR = Path('/usr/bin')
 LAUNCHER = str(INSTALL_DIR / 'launcher.sh')
 PROFILE = INSTALL_DIR / 'client.conf'
@@ -51,6 +52,8 @@ class VpnHealthChecks(probe.VpnProbe):
             host_ipv4 = IPv4Address(self._run(*probe.PUBLIC_IPV4_QUERY).stdout.strip())
             self.assertNotEqual(address, host_ipv4, 'The namespace and host share a public IPv4')
 
+
+class AwgHealthChecks(VpnHealthChecks):
     def _default_ipv4_peer(self) -> str:
         output = self._in_namespace_as_root(WG, 'show', probe.INTERFACE, 'allowed-ips')
         peers = [row[0] for row in map(str.split, output.splitlines()) if IPV4_DEFAULT in row[1:]]
@@ -100,6 +103,24 @@ class VpnHealthChecks(probe.VpnProbe):
         self.assertGreater(timestamp, 0, 'No handshake with the default IPv4 peer')
         age = int(time.time()) - timestamp
         self.assertIn(age, range(MAX_HANDSHAKE_AGE + 1), f'Handshake age is {age} seconds')
+
+
+class XrayHealthChecks(VpnHealthChecks):
+    @unittest.skipUnless(os.environ.get(probe.EXPECTED_IPV4_ENV), 'Set VPN_EXPECTED_IPV4 to check the Xray egress IP')
+    def test_public_ipv4(self) -> None:
+        super().test_public_ipv4()
+
+    def test_xray_service_is_active(self) -> None:
+        self._run('systemctl', 'is-active', '--quiet', f'{NAMESPACE}.service')
+
+
+def load_tests(
+    loader: unittest.TestLoader, _tests: unittest.TestSuite, _pattern: str | None,
+) -> unittest.TestSuite:
+    checks = {'awg': AwgHealthChecks, 'xray': XrayHealthChecks}
+    if BACKEND not in checks:
+        raise ValueError(f'Unsupported VPN_BACKEND: {BACKEND!r}')
+    return loader.loadTestsFromTestCase(checks[BACKEND])
 
 
 if __name__ == '__main__':
