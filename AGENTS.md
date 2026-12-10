@@ -1,0 +1,8 @@
+- контекст:
+  - впн на раздельном network NS 
+  - клиент настраивается в installer.yml, если не ясно, см make install
+  - сервер настраивается в ~/projects/deployments/amnezia-server/
+  - реле между клиентом и сервером ~/projects/deployments/vpn-tunnel/
+  - порты 123 и там и там
+  - требования: docs/requirements.md
+  - готовые реализации xray, awg

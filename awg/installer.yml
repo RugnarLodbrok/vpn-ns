@@ -1,10 +1,3 @@
-# Черновик формата по ../network-namespaces/docs/3_automated_setup_with_systemd.md.
-# Относительные source и рабочий каталог команд привязаны к installer.yml.
-# Для этого примера предполагается, что он лежит в корне network-namespaces.
-# file создаёт новый файл из content или source и останавливается, если путь занят.
-# ${имя} в полях шага, включая аргументы argv, подставляет значение одного входа.
-# bash получает текст скрипта как есть и читает входы из окружения.
-# Значения ${ctx.имя} доступны скрипту как переменные CTX_имя.
 env:
   install_dir: /opt/vpn-ns/awg
   namespace: vpn-ns-awg
@@ -29,7 +22,7 @@ install:
       type: run
       bash: |
         kernel_release=$(uname -r) || exit 1
-        vermagic=$(modinfo -F vermagic amneziawg-linux-kernel-module/src/amneziawg.ko) || exit 1
+        vermagic=$(modinfo -F vermagic build/amneziawg.ko) || exit 1
         read -r module_release _ <<< "$vermagic"
         if [[ $module_release != "$kernel_release" ]]; then
           printf 'Module built for %s, running kernel is %s\n' "$module_release" "$kernel_release" >&2
@@ -83,7 +76,7 @@ install:
 
     - name: Install the AmneziaWG kernel module
       type: file
-      source: amneziawg-linux-kernel-module/src/amneziawg.ko
+      source: build/amneziawg.ko
       path: '${install_dir}/modules/${ctx.kernel_release}/amneziawg.ko'
       mode: '0644'
       root: true
@@ -147,7 +140,7 @@ install:
 
     - name: Install the AmneziaWG command-line tool
       type: file
-      source: amneziawg-tools/src/wg
+      source: build/wg
       path: '${install_dir}/wg'
       mode: '0755'
       root: true

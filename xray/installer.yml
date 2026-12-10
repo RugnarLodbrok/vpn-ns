@@ -33,8 +33,8 @@ install:
       type: run
       bash: |
         set -eu
-        if [[ ! -x ../Xray-core/xray || ! -x tun-fd ]]; then
-          printf 'Build Xray-core/xray and run make build in xray/ before installing.\n' >&2
+        if [[ ! -x build/xray || ! -x tun-fd ]]; then
+          printf 'Run make build in xray/ before installing.\n' >&2
           exit 1
         fi
         bash src/setup.sh check-env .env
@@ -44,7 +44,7 @@ install:
 
     - name: Install Xray
       type: file
-      source: ../Xray-core/xray
+      source: build/xray
       path: '${install_dir}/xray'
       mode: '0755'
       root: true

@@ -104,6 +104,11 @@ class AwgHealthChecks(VpnHealthChecks):
         age = int(time.time()) - timestamp
         self.assertIn(age, range(MAX_HANDSHAKE_AGE + 1), f'Handshake age is {age} seconds')
 
+    @unittest.skipUnless(os.environ.get(probe.EXPECTED_IPV4_ENV), 'Set VPN_EXPECTED_IPV4 to check the AWG egress IP')
+    def test_public_ipv4(self) -> None:
+        super().test_public_ipv4()
+
+
 
 class XrayHealthChecks(VpnHealthChecks):
     @unittest.skipUnless(os.environ.get(probe.EXPECTED_IPV4_ENV), 'Set VPN_EXPECTED_IPV4 to check the Xray egress IP')
