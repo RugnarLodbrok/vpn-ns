@@ -3,7 +3,7 @@ env:
   namespace: vpn-ns-awg
   systemd_unit: vpn-ns-awg
   selinux_module_pattern: 'modules/[^/]+/amneziawg[.]ko'
-  KEEP_ENVS: XDG_RUNTIME_DIR WAYLAND_DISPLAY DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP
+  KEEP_ENVS: XDG_RUNTIME_DIR WAYLAND_DISPLAY DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP KDE_SESSION_VERSION
 install:
   on_failure: rollback
   rollback_finalizers:
@@ -243,8 +243,14 @@ install:
       type: file
       source: src/sudoers
       path: /etc/sudoers.d/${namespace}-launcher
+      mode: '0440'
       root: true
       substitute_vars: true
+    - name: Verify the launcher sudoers rule
+      type: run
+      argv: [visudo, -c, -f, '/etc/sudoers.d/${namespace}-launcher']
+      root: true
+      requires_prior_mutation: true
 
 uninstall:
   on_failure: continue_if_mutated
