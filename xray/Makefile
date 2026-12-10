@@ -5,7 +5,7 @@ XRAY_REPO := $(CURDIR)/repos/Xray-core
 
 .PHONY: build build-xray install uninstall healthcheck probe
 
-build: tun-fd build-xray
+build: build/tun-fd build-xray
 
 build-xray:
 	mkdir -p build repos
@@ -29,7 +29,8 @@ build-xray:
 		CGO_ENABLED=0 go build -trimpath -o "$(CURDIR)/build/xray.tmp" ./main; \
 		mv "$(CURDIR)/build/xray.tmp" "$(CURDIR)/build/xray"
 
-tun-fd: src/tun-fd.c
+build/tun-fd: src/tun-fd.c
+	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -o $@ $< $(LDFLAGS)
 
 install: build

@@ -33,7 +33,7 @@ install:
       type: run
       bash: |
         set -eu
-        if [[ ! -x build/xray || ! -x tun-fd ]]; then
+        if [[ ! -x build/xray || ! -x build/tun-fd ]]; then
           printf 'Run make build in xray/ before installing.\n' >&2
           exit 1
         fi
@@ -52,7 +52,7 @@ install:
 
     - name: Install the TUN file descriptor helper
       type: file
-      source: tun-fd
+      source: build/tun-fd
       path: '${install_dir}/tun-fd'
       mode: '0755'
       root: true
