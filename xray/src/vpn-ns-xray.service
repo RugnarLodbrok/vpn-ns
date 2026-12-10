@@ -1,0 +1,16 @@
+[Unit]
+Description=Xray VPN client
+BindsTo=${namespace}-namespace.service
+After=${namespace}-namespace.service network.target
+PartOf=${namespace}-namespace.service
+RequiresMountsFor="${install_dir}"
+
+[Service]
+Type=exec
+ExecStart="${install_dir}/setup.sh" run
+Restart=on-failure
+RestartSec=2s
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

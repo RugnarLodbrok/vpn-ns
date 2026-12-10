@@ -1,0 +1,2 @@
+Defaults!${install_dir}/launcher.sh env_keep += "${KEEP_ENVS}"
+${ctx.user} ALL=(root) NOPASSWD: NOSETENV: ${install_dir}/launcher.sh

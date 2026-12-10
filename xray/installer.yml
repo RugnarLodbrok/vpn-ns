@@ -1,0 +1,268 @@
+env:
+  install_dir: /opt/vpn-ns/xray
+  namespace: vpn-ns-xray
+  tun_interface: xray0
+  tun_address: 192.0.2.1/32
+  tun_mtu: '1500'
+  KEEP_ENVS: XDG_RUNTIME_DIR WAYLAND_DISPLAY DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP
+
+install:
+  on_failure: rollback
+  rollback_finalizers:
+    - name: Reload systemd after rollback
+      type: run
+      argv: [systemctl, daemon-reload]
+      root: true
+      mutates_system: true
+  steps:
+    - name: Read the application user
+      type: run
+      argv: [whoami]
+      handle_stdout:
+        write_to_ctx: user
+
+    - name: Check that the namespace name is available
+      type: run
+      bash: |
+        if [[ -e /run/netns/$namespace || -L /run/netns/$namespace ]]; then
+          printf 'Namespace %s already exists.\n' "$namespace" >&2
+          exit 1
+        fi
+
+    - name: Check the Xray binaries and client profile
+      type: run
+      bash: |
+        set -euo pipefail
+        if [[ ! -x ../Xray-core/xray || ! -x tun-fd ]]; then
+          printf 'Build Xray-core/xray and run make build in xray/ before installing.\n' >&2
+          exit 1
+        fi
+        if [[ ! ${NS_VPN_XRAY_SECRET:-} = /* || ! -r $NS_VPN_XRAY_SECRET || ! -f $NS_VPN_XRAY_SECRET ]]; then
+          printf 'NS_VPN_XRAY_SECRET must point to a readable JSON file by absolute path.\n' >&2
+          exit 1
+        fi
+        jq -es --arg interface "$tun_interface" --argjson mtu "$tun_mtu" \
+          -f src/client-config.jq "$NS_VPN_XRAY_SECRET" | ../Xray-core/xray run -test -c stdin:
+
+    - name: Authenticate with sudo
+      type: authenticate
+
+    - name: Install Xray
+      type: file
+      source: ../Xray-core/xray
+      path: '${install_dir}/xray'
+      mode: '0755'
+      root: true
+      substitute_vars: false
+
+    - name: Install the TUN file descriptor helper
+      type: file
+      source: tun-fd
+      path: '${install_dir}/tun-fd'
+      mode: '0755'
+      root: true
+      substitute_vars: false
+
+    - name: Install the client profile
+      type: file
+      source: '${NS_VPN_XRAY_SECRET}'
+      path: '${install_dir}/client.json'
+      mode: '0600'
+      root: true
+      substitute_vars: false
+
+    - name: Install the client config filter
+      type: file
+      source: src/client-config.jq
+      path: '${install_dir}/client-config.jq'
+      mode: '0644'
+      root: true
+      substitute_vars: false
+
+    - name: Write namespace DNS servers
+      type: file
+      path: '/etc/netns/${namespace}/resolv.conf'
+      mode: '0644'
+      root: true
+      content: |
+        nameserver 1.1.1.1
+        nameserver 9.9.9.9
+
+    - name: Write namespace nsswitch.conf
+      type: run
+      bash: |
+        set -euo pipefail
+        set -o noclobber
+        umask 022
+        nsswitch=$(sed -E 's/^hosts:.*/hosts: files dns/' /etc/nsswitch.conf)
+        printf '%s\n' "$nsswitch" > "/etc/netns/$namespace/nsswitch.conf"
+      root: true
+      mutates_system: true
+      undo:
+        name: Remove namespace nsswitch.conf
+        type: run
+        argv: [rm, '/etc/netns/${namespace}/nsswitch.conf']
+
+    - name: Install the namespace setup script
+      type: file
+      source: src/setup.sh
+      path: '${install_dir}/setup.sh'
+      mode: '0755'
+      root: true
+      verify_bash: true
+      substitute_vars: true
+
+    - name: Install the application launcher
+      type: file
+      source: src/launcher.sh
+      path: '${install_dir}/launcher.sh'
+      mode: '0755'
+      root: true
+      verify_bash: true
+      substitute_vars: true
+
+    - name: Install the launcher sudoers rule
+      type: file
+      source: src/sudoers
+      path: '/etc/sudoers.d/${namespace}-launcher'
+      mode: '0440'
+      root: true
+      substitute_vars: true
+
+    - name: Verify the launcher sudoers rule
+      type: run
+      argv: [visudo, -c, -f, '/etc/sudoers.d/${namespace}-launcher']
+      root: true
+      requires_prior_mutation: true
+
+    - name: Install the namespace systemd unit
+      type: file
+      source: src/vpn-ns-xray-namespace.service
+      path: '/etc/systemd/system/${namespace}-namespace.service'
+      mode: '0644'
+      root: true
+      substitute_vars: true
+
+    - name: Install the Xray systemd unit
+      type: file
+      source: src/vpn-ns-xray.service
+      path: '/etc/systemd/system/${namespace}.service'
+      mode: '0644'
+      root: true
+      substitute_vars: true
+
+    - name: Verify the systemd units
+      type: run
+      argv: [systemd-analyze, verify, '/etc/systemd/system/${namespace}-namespace.service', '/etc/systemd/system/${namespace}.service']
+      root: true
+      requires_prior_mutation: true
+
+    - name: Reload systemd
+      type: run
+      argv: [systemctl, daemon-reload]
+      root: true
+      mutates_system: true
+
+    - name: Enable and start Xray
+      type: run
+      argv: [systemctl, enable, --now, '${namespace}.service']
+      root: true
+      mutates_system: true
+      undo_on_failure: true
+      undo:
+        name: Disable Xray and stop both units
+        type: run
+        bash: |
+          status=0
+          systemctl disable --now "$namespace.service" || status=$?
+          systemctl stop "$namespace-namespace.service" || status=$?
+          exit "$status"
+
+uninstall:
+  on_failure: continue_if_mutated
+  steps:
+    - name: Authenticate with sudo
+      type: authenticate
+
+    - name: Remove the launcher sudoers rule
+      type: remove_file
+      path: '/etc/sudoers.d/${namespace}-launcher'
+      root: true
+
+    - name: Disable and stop Xray
+      type: run
+      argv: [systemctl, disable, --now, '${namespace}.service']
+      root: true
+      mutates_system: true
+
+    - name: Stop the namespace unit
+      type: run
+      argv: [systemctl, stop, '${namespace}-namespace.service']
+      root: true
+      mutates_system: true
+
+    - name: Remove the Xray systemd unit
+      type: remove_file
+      path: '/etc/systemd/system/${namespace}.service'
+      root: true
+
+    - name: Remove the namespace systemd unit
+      type: remove_file
+      path: '/etc/systemd/system/${namespace}-namespace.service'
+      root: true
+
+    - name: Reload systemd
+      type: run
+      argv: [systemctl, daemon-reload]
+      root: true
+      mutates_system: true
+
+    - name: Remove the application launcher
+      type: remove_file
+      path: '${install_dir}/launcher.sh'
+      root: true
+
+    - name: Remove the namespace setup script
+      type: remove_file
+      path: '${install_dir}/setup.sh'
+      root: true
+
+    - name: Remove the client config filter
+      type: remove_file
+      path: '${install_dir}/client-config.jq'
+      root: true
+
+    - name: Remove the client profile
+      type: remove_file
+      path: '${install_dir}/client.json'
+      root: true
+
+    - name: Remove the TUN file descriptor helper
+      type: remove_file
+      path: '${install_dir}/tun-fd'
+      root: true
+
+    - name: Remove Xray
+      type: remove_file
+      path: '${install_dir}/xray'
+      root: true
+
+    - name: Remove the Xray install directory
+      type: rmdir
+      path: '${install_dir}'
+      root: true
+
+    - name: Remove namespace DNS servers
+      type: remove_file
+      path: '/etc/netns/${namespace}/resolv.conf'
+      root: true
+
+    - name: Remove namespace nsswitch.conf
+      type: remove_file
+      path: '/etc/netns/${namespace}/nsswitch.conf'
+      root: true
+
+    - name: Remove the namespace configuration directory
+      type: rmdir
+      path: '/etc/netns/${namespace}'
+      root: true
